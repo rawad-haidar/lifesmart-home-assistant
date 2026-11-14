@@ -1,0 +1,295 @@
+"""lifesmart switch @skyzhishui"""
+
+import logging
+
+from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.entity import DeviceInfo
+
+from . import LifeSmartDevice, configure_entity_identity, device_identifier, device_via_info, generate_entity_id
+from .const import (
+    DOMAIN as DOMAIN,
+    AIR_PURIFIER_TYPES,
+    BJ84_SWITCH_PORTS,
+    DEVICE_DATA_KEY,
+    DEVICE_ID_KEY,
+    DEVICE_NAME_KEY,
+    DEVICE_TYPE_KEY,
+    DEVICE_VERSION_KEY,
+    GENERIC_CONTROLLER_SWITCH_PORTS,
+    GENERIC_CONTROLLER_TYPES,
+    HA_CONTROLLER_SWITCH_PORTS,
+    HUB_ID_KEY,
+    LIFESMART_SIGNAL_UPDATE_ENTITY,
+    MANUFACTURER,
+    MODBUS_CONTROLLER_TYPES,
+    NATURE_SWITCH_PORTS,
+    NATURE_TYPES,
+    SMART_PLUG_TYPES,
+    SUPPORTED_SUB_SWITCH_TYPES,
+    SUPPORTED_SWTICH_TYPES,
+    is_nature_switch,
+    switch_ports_for,
+    RELAY_LIGHT_TYPES,
+)
+from .dimmer_motion import DIMMER_MOTION_TYPES
+from .runtime_data import LifeSmartAvailabilityMixin, get_runtime_data
+from .entity_names import resolve_channel_name
+
+_LOGGER = logging.getLogger(__name__)
+
+VIRTUAL_SWITCH_TYPE = "V_IND_S"
+
+
+def _is_on_type(value) -> bool:
+    """Return True when a LifeSmart type value represents on."""
+    try:
+        return int(str(value), 0) % 2 == 1
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_virtual_switch_port(sub_device_key) -> bool:
+    """Return True for V_IND_S virtual switch P-number ports."""
+    return (
+        isinstance(sub_device_key, str)
+        and sub_device_key.startswith("P")
+        and sub_device_key[1:].isdigit()
+    )
+
+
+async def async_setup_entry(hass, config_entry, async_add_entities):
+    """Setup switch entities."""
+    runtime = get_runtime_data(hass, config_entry)
+    devices = runtime.devices
+    exclude_devices = runtime.exclude_devices
+    exclude_hubs = runtime.exclude_hubs
+    client = runtime.client
+    switch_devices = []
+    for device in devices:
+        if (
+            device[DEVICE_ID_KEY] in exclude_devices
+            or device[HUB_ID_KEY] in exclude_hubs
+        ):
+            continue
+
+        device_type = device[DEVICE_TYPE_KEY]
+        if device_type in RELAY_LIGHT_TYPES or device_type in DIMMER_MOTION_TYPES:
+            continue  # created by relay_light.py / dimmer_motion.py
+        if (
+            device_type
+            in SUPPORTED_SWTICH_TYPES
+            + SMART_PLUG_TYPES
+            + AIR_PURIFIER_TYPES
+            + GENERIC_CONTROLLER_TYPES
+            + MODBUS_CONTROLLER_TYPES
+        ):
+            ha_device = LifeSmartDevice(
+                device,
+                client,
+            )
+
+            if device_type in AIR_PURIFIER_TYPES:
+                sub_device_key = "O"
+                switch_devices.append(
+                    LifeSmartSwitch(
+                        ha_device,
+                        device,
+                        sub_device_key,
+                        device[DEVICE_DATA_KEY][sub_device_key],
+                        client,
+                    )
+                )
+            elif device_type in GENERIC_CONTROLLER_TYPES:
+                supported_ports = GENERIC_CONTROLLER_SWITCH_PORTS
+                if device_type == "SL_JEMA":
+                    supported_ports = HA_CONTROLLER_SWITCH_PORTS
+
+                for sub_device_key in device[DEVICE_DATA_KEY]:
+                    if sub_device_key in supported_ports:
+                        switch_devices.append(
+                            LifeSmartSwitch(
+                                ha_device,
+                                device,
+                                sub_device_key,
+                                device[DEVICE_DATA_KEY][sub_device_key],
+                                client,
+                            )
+                        )
+            elif device_type in MODBUS_CONTROLLER_TYPES:
+                for sub_device_key in device[DEVICE_DATA_KEY]:
+                    if sub_device_key == "O" or (
+                        sub_device_key.startswith("L") and sub_device_key[1:].isdigit()
+                    ):
+                        switch_devices.append(
+                            LifeSmartSwitch(
+                                ha_device,
+                                device,
+                                sub_device_key,
+                                device[DEVICE_DATA_KEY][sub_device_key],
+                                client,
+                            )
+                        )
+            elif device_type in SMART_PLUG_TYPES:
+                for sub_device_key in device[DEVICE_DATA_KEY]:
+                    if (
+                        sub_device_key.startswith("O")
+                        or sub_device_key == "P1"
+                       ):
+                        switch_devices.append(
+                            LifeSmartSwitch(
+                                ha_device,
+                                device,
+                                sub_device_key,
+                                device[DEVICE_DATA_KEY][sub_device_key],
+                                client,
+                            )
+                        )
+            elif device_type in NATURE_TYPES:
+                if not is_nature_switch(device):
+                    continue
+
+                for sub_device_key in device[DEVICE_DATA_KEY]:
+                    if sub_device_key in NATURE_SWITCH_PORTS:
+                        switch_devices.append(
+                            LifeSmartSwitch(
+                                ha_device,
+                                device,
+                                sub_device_key,
+                                device[DEVICE_DATA_KEY][sub_device_key],
+                                client,
+                            )
+                        )
+            elif device_type == VIRTUAL_SWITCH_TYPE:
+                for sub_device_key in device[DEVICE_DATA_KEY]:
+                    if _is_virtual_switch_port(sub_device_key):
+                        switch_devices.append(
+                            LifeSmartSwitch(
+                                ha_device,
+                                device,
+                                sub_device_key,
+                                device[DEVICE_DATA_KEY][sub_device_key],
+                                client,
+                            )
+                        )
+            else:
+                supported_ports = switch_ports_for(device_type)
+                for sub_device_key in device[DEVICE_DATA_KEY]:
+                    if sub_device_key in supported_ports:
+                        switch_devices.append(  # noqa: PERF401
+                            LifeSmartSwitch(
+                                ha_device,
+                                device,
+                                sub_device_key,
+                                device[DEVICE_DATA_KEY][sub_device_key],
+                                client,
+                            )
+                        )
+    runtime.track_entities(switch_devices)
+    async_add_entities(switch_devices)
+
+
+class LifeSmartSwitch(LifeSmartAvailabilityMixin, SwitchEntity):
+    """Switch Entity."""
+
+    def __init__(
+        self, device, raw_device_data, sub_device_key, sub_device_data, client
+    ) -> None:
+        """Initialize the switch."""
+
+        device_type = raw_device_data[DEVICE_TYPE_KEY]
+        hub_id = raw_device_data[HUB_ID_KEY]
+        device_id = raw_device_data[DEVICE_ID_KEY]
+
+        channel_name = sub_device_data.get(DEVICE_NAME_KEY, "")
+
+        self._attr_has_entity_name = True
+        self.device_name = resolve_channel_name(channel_name, sub_device_key)
+        self.switch_name = raw_device_data[DEVICE_NAME_KEY]
+        self.device_id = device_id
+        self.hub_id = hub_id
+        self.sub_device_key = sub_device_key
+        self.device_type = device_type
+        self.raw_device_data = raw_device_data
+        self._device = device
+        self._attr_device_class = SwitchDeviceClass.SWITCH
+        configure_entity_identity(
+            self, generate_entity_id(device_type, hub_id, device_id, sub_device_key)
+        )
+        self._client = client
+
+        self._state = _is_on_type(sub_device_data.get("type"))
+
+        super().__init__()
+
+    @property
+    def name(self):
+        """Name of the entity."""
+        return self.device_name
+
+    @property
+    def is_on(self):
+        """Return true if device is on."""
+        return self._state
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return the device info."""
+        return DeviceInfo(
+            identifiers={device_identifier(self.hub_id, self.device_id)},
+            name=self.switch_name,
+            manufacturer=MANUFACTURER,
+            model=self.device_type,
+            sw_version=self.raw_device_data.get(DEVICE_VERSION_KEY),
+            **device_via_info(self.raw_device_data, self.hub_id),
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Register callbacks."""
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{LIFESMART_SIGNAL_UPDATE_ENTITY}_{self.unique_id}",
+                self._update_state,
+            )
+        )
+
+    async def _update_state(self, data) -> None:
+        if data is not None:
+            self._state = _is_on_type(data.get("type"))
+            self.schedule_update_ha_state()
+
+    def _get_state(self):
+        """Get lifesmart switch state."""
+        return self._state
+
+    async def async_turn_on(self, **kwargs):
+        """Turn the device on."""
+        if (
+            await self._client.turn_on_light_swith_async(
+                self.sub_device_key, self.hub_id, self.device_id
+            )
+            == 0
+        ):
+            self._state = True
+            self.async_schedule_update_ha_state()
+        else:
+            _LOGGER.warning("Switch {self._me} - {self._idx} status changed failed")
+
+    async def async_turn_off(self, **kwargs):
+        """Turn the device off."""
+        if (
+            await self._client.turn_off_light_swith_async(
+                self.sub_device_key, self.hub_id, self.device_id
+            )
+            == 0
+        ):
+            self._state = False
+            self.async_schedule_update_ha_state()
+        else:
+            _LOGGER.warning("Switch {self._me} - {self._idx} status changed failed")
+
+    @property
+    def unique_id(self):
+        """A unique identifier for this entity."""
+        return self._attr_unique_id

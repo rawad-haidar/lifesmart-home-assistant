@@ -1,0 +1,307 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "LifeSmart Integration Setup",
+        "menu_options": {
+          "local": "Local connection",
+          "cloud": "Cloud connection"
+        }
+      },
+      "cloud": {
+        "title": "LifeSmart Cloud Setup",
+        "description": "Enter your LifeSmart Platform credentials and user details to connect.",
+        "data": {
+          "appkey": "App Key",
+          "apptoken": "App Token",
+          "userpassword": "User Password",
+          "userid": "Email/User ID",
+          "region": "LifeSmart Account Country/Region"
+        }
+      },
+      "local": {
+        "title": "LifeSmart Local Setup",
+        "description": "Nearby hubs are discovered automatically. Select a discovered hub or enter its IP address manually. The local username is admin.",
+        "data": {
+          "host": "Hub IP Address",
+          "port": "Hub Port",
+          "local_password": "Local Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect LifeSmart",
+        "description": "Enter updated credentials for your LifeSmart account.",
+        "data": {
+          "appkey": "App Key",
+          "apptoken": "App Token",
+          "userpassword": "User Password",
+          "userid": "Email/User ID",
+          "region": "LifeSmart Account Country/Region",
+          "host": "Hub IP Address",
+          "port": "Hub Port",
+          "local_password": "Local Password"
+        }
+      }
+    },
+    "abort": {
+      "already_in_progress": "Configuration is already in progress.",
+      "already_configured": "This device is already configured.",
+      "unique_id_mismatch": "These credentials belong to a different LifeSmart account.",
+      "reauth_successful": "LifeSmart was reconnected successfully."
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to LifeSmart. Please try again.",
+      "invalid_auth": "The LifeSmart credentials are invalid.",
+      "unknown": "Unexpected error. Please try again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "LifeSmart Options",
+        "menu_options": {
+          "user": "Edit connection settings",
+          "ac_device": "Configure SPOT A/C remote",
+          "ac_remove": "Remove SPOT A/C remote"
+        }
+      },
+      "user": {
+        "title": "LifeSmart Connection Settings",
+        "description": "Update your LifeSmart Platform credentials and user details.",
+        "data": {
+          "appkey": "App Key",
+          "apptoken": "App Token",
+          "userpassword": "User Password",
+          "userid": "Email/User ID",
+          "region": "LifeSmart Account Country/Region"
+        }
+      },
+      "local": {
+        "title": "LifeSmart Local Connection Settings",
+        "description": "Update the direct hub connection. The local username is admin.",
+        "data": {
+          "host": "Hub IP Address",
+          "port": "Hub Port",
+          "local_password": "Local Password"
+        }
+      },
+      "ac_device": {
+        "title": "Select SPOT Device",
+        "description": "Choose a LifeSmart SPOT device that has an A/C remote assigned in the LifeSmart app.",
+        "data": {
+          "device": "SPOT Device"
+        }
+      },
+      "ac_brand": {
+        "title": "Select A/C Brand",
+        "description": "Select the air conditioner brand for the chosen SPOT device.",
+        "data": {
+          "brand": "A/C Brand"
+        }
+      },
+      "ac_remote": {
+        "title": "Select Remote Profile",
+        "description": "Choose the remote profile index from the LifeSmart A/C API results.",
+        "data": {
+          "idx": "Remote Profile Index"
+        }
+      },
+      "ac_remove": {
+        "title": "Remove SPOT A/C Remote",
+        "description": "Select the configured SPOT A/C remote to remove.",
+        "data": {
+          "device": "Configured SPOT A/C Remote"
+        }
+      },
+      "main_params": {
+        "title": "LifeSmart Integration Options",
+        "description": "Update LifeSmart Platform credentials and user details.",
+        "data": {
+          "appkey": "App Key",
+          "apptoken": "App Token",
+          "userpassword": "User Password",
+          "userid": "Email/User ID",
+          "region": "LifeSmart Account Country/Region"
+        }
+      }
+    },
+    "abort": {
+      "no_spot_devices": "No SPOT devices found for this account.",
+      "no_ac_config": "No configured SPOT A/C remotes found."
+    },
+    "error": {
+      "no_ac_remote_assigned": "The selected SPOT device has no A/C remote assigned in the LifeSmart app.",
+      "no_ac_brands": "No A/C brands returned by the LifeSmart API.",
+      "no_remote_idxs": "No remote profiles found for the selected A/C brand."
+    }
+  },
+  "exceptions": {
+    "hub_restart_failed": {
+      "message": "Unable to restart the LifeSmart hub."
+    },
+    "hub_restart_rejected": {
+      "message": "LifeSmart rejected the hub restart request."
+    },
+    "scene_activation_failed": {
+      "message": "Unable to activate the LifeSmart scene."
+    },
+    "scene_activation_rejected": {
+      "message": "LifeSmart rejected the scene activation request."
+    },
+    "service_target_not_found": {
+      "message": "The target does not belong to exactly one loaded LifeSmart account."
+    },
+    "service_action_failed": {
+      "message": "The LifeSmart service action failed."
+    },
+    "service_action_rejected": {
+      "message": "LifeSmart rejected the service action."
+    }
+  },
+  "entity": {
+    "light": {
+      "indicator_on": {
+        "name": "Indicator when on"
+      },
+      "indicator_off": {
+        "name": "Indicator when off"
+      },
+      "indicator_on_channel": {
+        "name": "Indicator when on (channel {channel})"
+      },
+      "indicator_off_channel": {
+        "name": "Indicator when off (channel {channel})"
+      }
+    },
+    "sensor": {
+      "hub_status": {
+        "name": "Status",
+        "state": {
+          "offline": "Offline",
+          "initializing": "Initializing",
+          "online": "Online"
+        }
+      }
+    },
+    "button": {
+      "restart_hub": {
+        "name": "Restart"
+      }
+    }
+  },
+  "services": {
+    "send_ir_code": {
+      "name": "Send IR Code",
+      "description": "Send a custom IR code to a remote device.",
+      "fields": {
+        "device_id": {
+          "name": "Device ID",
+          "description": "The device ID (me) of the target device."
+        },
+        "hub_id": {
+          "name": "Hub ID",
+          "description": "The hub ID (agt) of the target hub."
+        },
+        "ir_code": {
+          "name": "IR Code",
+          "description": "The IR code data to send."
+        }
+      }
+    },
+    "send_keys": {
+      "name": "Send IR Keys",
+      "description": "Send IR key commands to a remote device.",
+      "fields": {
+        "me": {
+          "name": "Sub-Device ID",
+          "description": "The sub-device ID of the target device."
+        },
+        "agt": {
+          "name": "Hub ID",
+          "description": "The hub ID of the target hub."
+        },
+        "ai": {
+          "name": "Remote ID",
+          "description": "The remote device ID."
+        },
+        "category": {
+          "name": "Device Category",
+          "description": "The category of the target device (e.g., TV, fan)."
+        },
+        "brand": {
+          "name": "Device Brand",
+          "description": "The brand of the target device."
+        },
+        "keys": {
+          "name": "Keys",
+          "description": "The command keys to send (comma-separated)."
+        }
+      }
+    },
+    "send_ackeys": {
+      "name": "Send A/C Keys",
+      "description": "Send IR commands to control an air conditioner.",
+      "fields": {
+        "me": {
+          "name": "Sub-Device ID",
+          "description": "The sub-device ID of the A/C device."
+        },
+        "agt": {
+          "name": "Hub ID",
+          "description": "The hub ID of the target hub."
+        },
+        "ai": {
+          "name": "Remote ID",
+          "description": "The remote device ID for the A/C."
+        },
+        "category": {
+          "name": "Device Category",
+          "description": "The category of the A/C device."
+        },
+        "brand": {
+          "name": "Device Brand",
+          "description": "The brand of the A/C device."
+        },
+        "keys": {
+          "name": "Keys",
+          "description": "The command keys to send (comma-separated)."
+        },
+        "power": {
+          "name": "Power State",
+          "description": "Power on (1) or off (0)."
+        },
+        "mode": {
+          "name": "Operating Mode",
+          "description": "The A/C operating mode (e.g., cool, heat)."
+        },
+        "temp": {
+          "name": "Temperature",
+          "description": "The target temperature to set."
+        },
+        "wind": {
+          "name": "Fan Speed",
+          "description": "The fan speed level."
+        },
+        "swing": {
+          "name": "Swing Mode",
+          "description": "The swing mode setting."
+        }
+      }
+    },
+    "scene_set": {
+      "name": "Set Scene",
+      "description": "Activate a scene on a remote device.",
+      "fields": {
+        "agt": {
+          "name": "Hub ID",
+          "description": "The hub ID of the target hub."
+        },
+        "id": {
+          "name": "Scene ID",
+          "description": "The ID of the scene to activate."
+        }
+      }
+    }
+  }
+}

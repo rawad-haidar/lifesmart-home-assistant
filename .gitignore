@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.smbdelete*
+.DS_Store
+.env*
+*.zip
