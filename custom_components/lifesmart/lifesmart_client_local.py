@@ -936,7 +936,10 @@ class LocalLifeSmartClient:
             hub_id = raw.get("agtid")
             if not isinstance(hub_id, str) or not hub_id or hub_id.lower() == "all":
                 hub_id = self._hub_id
-            self._hub_id = hub_id
+            # Endpoints can belong to other (cascaded) agents. Their IDs must
+            # not replace the connected hub's identity from login_async():
+            # doing so mislabelled scenes, rejected scene/IR commands and made
+            # the hub identity depend on the order of discovered endpoints.
             children = raw.get("_chd", {})
             main = children.get("m", {}) if isinstance(children, Mapping) else {}
             channels = main.get("_chd", {}) if isinstance(main, Mapping) else {}
@@ -1088,8 +1091,8 @@ class LocalLifeSmartClient:
         """Send one or more raw/Pronto IR codes through a local SPOT endpoint."""
         if self._agent_node is None:
             raise ConnectionError("local hub is not authenticated")
-        if agt != self._hub_id:
-            raise ValueError(f"unknown local hub {agt!r}")
+        # Match the endpoint by its own agent, which can differ from the
+        # connected hub's ID for cascaded endpoints.
         device = next(
             (
                 item

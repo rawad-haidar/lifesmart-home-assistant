@@ -13,9 +13,9 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
+from homeassistant import const as ha_const
 from homeassistant.const import (
     PERCENTAGE,
-    UnitOfDensity,
     UnitOfElectricPotential,
     UnitOfTemperature,
 )
@@ -34,7 +34,12 @@ from .const import (
     MANUFACTURER,
 )
 
-UG = UnitOfDensity.MICROGRAMS_PER_CUBIC_METER
+# UnitOfDensity only exists in newer cores; without this fallback an older
+# core fails to import the whole integration, not just these sensors.
+if hasattr(ha_const, "UnitOfDensity"):
+    UG = ha_const.UnitOfDensity.MICROGRAMS_PER_CUBIC_METER
+else:
+    UG = ha_const.CONCENTRATION_MICROGRAMS_PER_CUBIC_METER
 
 # devtype -> {io: (name, device_class, unit, divisor)}
 ZIGBEE_SENSORS: dict[str, dict[str, tuple]] = {

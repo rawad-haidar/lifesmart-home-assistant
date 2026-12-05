@@ -328,8 +328,10 @@ async def _async_resync_local_switches_and_lights(runtime_data: LifeSmartRuntime
     for entity in tuple(runtime_data.entities):
         if getattr(entity, "hass", None) is None:
             continue
-        if type(entity).__name__ not in {
-            "LifeSmartSwitch", "LifeSmartRelayLight", "LifeSmartLight", "LifeSmartSLSPOTLight"
+        entity_class = type(entity).__name__
+        if entity_class not in {
+            "LifeSmartSwitch", "LifeSmartRelayLight", "LifeSmartLight",
+            "LifeSmartSLSPOTLight", "LifeSmartNatureClimate",
         }:
             continue
         device_key = getattr(entity, "_lifesmart_device_key", None)
@@ -340,18 +342,26 @@ async def _async_resync_local_switches_and_lights(runtime_data: LifeSmartRuntime
             channels = await client.get_epget_async(hub_id, device_id)
             if not isinstance(channels, dict):
                 continue
-            channel = getattr(entity, "sub_device_key", None) or getattr(
-                entity, "_sub_device_key", None
-            )
-            keys = ("P1", "P2") if channel == "P1P2" else (channel,)
+            if entity_class == "LifeSmartNatureClimate":
+                # Thermostats feed the floor-heating automations, so a mode,
+                # setpoint or temperature change missed while the socket was
+                # down must not leave a stale state. P7 (mode) goes before P1
+                # (power) so powering on restores the reported mode.
+                keys = ("P7", "P1", "P4", "P8", "P10")
+            else:
+                channel = getattr(entity, "sub_device_key", None) or getattr(
+                    entity, "_sub_device_key", None
+                )
+                keys = ("P1", "P2") if channel == "P1P2" else (channel,)
             for key in keys:
                 data = channels.get(key)
                 if not isinstance(data, dict) or "type" not in data:
                     continue
                 # Do not synthesize a state from missing or unknown channel data.
                 event = {"idx": key, "type": data["type"]}
-                if "val" in data:
-                    event["val"] = data["val"]
+                for field_name in ("val", "v"):
+                    if field_name in data:
+                        event[field_name] = data[field_name]
                 await entity._update_state(event)
             runtime_data.set_device_available(hub_id, device_id, True)
         except Exception as err:  # Resync must not break other entities.
@@ -384,8 +394,16 @@ async def _async_discover_scenes(
     if getattr(client, "is_local", False):
         # A local client is one socket to one hub: its scene query ignores the
         # hub id, and parallel queries collided ("read() called while another
-        # coroutine is already waiting"). Ask once, as before for the first hub.
-        responses = [await async_get_hub_scenes(h) for h in included_hubs[:1]]
+        # coroutine is already waiting"). Ask once, for the hub this socket is
+        # logged in to: scenes live on that hub, and set_scene_async only
+        # accepts its ID. (The alphabetically first agent could be a cascaded
+        # one, which labelled the scenes with a hub that rejects them.)
+        local_hub = client.hub_id
+        responses = (
+            [await async_get_hub_scenes(local_hub)]
+            if local_hub not in exclude_hubs
+            else []
+        )
     else:
         responses = await asyncio.gather(
             *(async_get_hub_scenes(hub_id) for hub_id in included_hubs)
