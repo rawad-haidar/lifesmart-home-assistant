@@ -78,8 +78,11 @@ class LifeSmartNatureClimate(LifeSmartAvailabilityMixin, ClimateEntity):
         )
 
         cdata = raw_device_data[DEVICE_DATA_KEY]
+        # Last mode value the panel reported on P7, kept while it is off so
+        # that powering it on restores the real mode (e.g. Heat).
+        self._p7_value = cdata.get("P7", {}).get("val")
         self._mode = (
-            _nature_mode_from_value(cdata.get("P7", {}).get("val"))
+            _nature_mode_from_value(self._p7_value)
             if cdata["P1"]["type"] % 2 == 1
             else HVACMode.OFF
         )
@@ -251,12 +254,16 @@ class LifeSmartNatureClimate(LifeSmartAvailabilityMixin, ClimateEntity):
         value = data.get("val")
 
         if idx == "P1":
-            self._mode = HVACMode.OFF if data.get("type", 0) % 2 == 0 else self._mode
-            if self._mode == HVACMode.OFF and data.get("type", 0) % 2 == 1:
-                self._mode = HVACMode.AUTO
+            if data.get("type", 0) % 2 == 0:
+                self._mode = HVACMode.OFF
+            elif self._mode == HVACMode.OFF:
+                # Powered on: P7 is only pushed when the mode changes, so use
+                # the last reported mode instead of assuming Auto.
+                self._mode = _nature_mode_from_value(self._p7_value)
         elif idx == "P4":
             self._current_temperature = _temperature_value(data.get("v"), value)
         elif idx == "P7":
+            self._p7_value = value
             if self._mode != HVACMode.OFF:
                 self._mode = _nature_mode_from_value(value)
         elif idx == "P8":

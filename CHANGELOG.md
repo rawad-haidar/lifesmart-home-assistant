@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.4
+
+- Local: keep the logged-in hub's ID. Device discovery overwrote it with the agent of the last discovered endpoint, so with cascaded hubs the hub identity depended on endpoint order, scenes were labelled with the wrong hub and scene/IR commands were rejected.
+- Local: read scenes from the connected hub instead of the alphabetically first agent.
+- Local: allow SPOT IR endpoints that belong to a cascaded agent.
+- NATURE thermostat: powering the panel on now restores its last reported mode (e.g. Heat) instead of showing Auto, and mode changes made while it was off are kept.
+- NATURE thermostat: mode, setpoint, temperature and fan are resynced after a local reconnect, so heating automations don't act on stale values.
+- ZigBee sensors: fall back to the older µg/m³ constant so a core without `UnitOfDensity` no longer fails to load the whole integration.
+
 ## 1.2.3
 
 - Package the supplied working integration under `custom_components/lifesmart` for HACS/manual installation.
