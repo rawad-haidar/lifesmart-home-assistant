@@ -45,6 +45,18 @@ DEFAULT_TIMEOUT = 5.0
 RECONNECT_DELAY = 10.0
 # Seconds a hub may be disconnected before its entities show unavailable.
 UNAVAILABLE_GRACE = 60
+# A hub answers a control command with a state push almost at once. If
+# nothing at all arrives this long after a command, the TCP session is
+# treated as dead (half-open after a hub reboot or Wi-Fi drop), reconnected,
+# and the command is sent once more.
+COMMAND_REPLY_TIMEOUT = 5.0
+# How long a command waits for the reconnect before it is dropped.
+COMMAND_RESEND_WAIT = 30.0
+# TCP keepalive: probe a silent socket after 30 s, every 10 s, 3 times,
+# so a dead hub connection is noticed within about a minute.
+KEEPALIVE_IDLE = 30
+KEEPALIVE_INTERVAL = 10
+KEEPALIVE_COUNT = 3
 DEFAULT_MAX_FRAME = 8 * 1024 * 1024
 MAX_LOCAL_IR_CODE_LENGTH = 256 * 1024
 DEFAULT_DISCOVERY_TIMEOUT = 3.0
@@ -837,6 +849,11 @@ class LocalLifeSmartClient:
         self._write_lock = asyncio.Lock()
         # Only one coroutine may wait on the TCP reader at a time.
         self._request_lock = asyncio.Lock()
+        # Frames received so far, and completed (re)connections. Used to tell
+        # whether the hub answered a command and when a reconnect finished.
+        self._rx_count = 0
+        self._session = 0
+        self._command_checks: set[asyncio.Task] = set()
 
     @property
     def hub_id(self) -> str:
@@ -851,6 +868,7 @@ class LocalLifeSmartClient:
             if not chunk:
                 raise ConnectionError("hub closed the local connection")
             self._frames.feed(chunk)
+        self._rx_count += 1
         message = decode_payload(payload)
         _LOGGER.debug(
             "LifeSmart local decoded response/event from %s:%s: %s",
@@ -876,11 +894,49 @@ class LocalLifeSmartClient:
             return await self._read_until(predicate)
 
     async def _send(self, packet: bytes) -> None:
-        if self._writer is None:
+        writer = self._writer
+        if writer is None:
             raise ConnectionError("local hub is not connected")
-        async with self._write_lock:
-            self._writer.write(packet)
-            await asyncio.wait_for(self._writer.drain(), self.timeout)
+        try:
+            async with self._write_lock:
+                writer.write(packet)
+                await asyncio.wait_for(writer.drain(), self.timeout)
+        except (OSError, TimeoutError) as err:
+            # A failed write means the session is gone. Close it so the push
+            # listener reconnects instead of waiting on a dead socket.
+            self._drop_connection(writer, f"send failed: {err!r}")
+            raise ConnectionError(f"local hub send failed: {err!r}") from err
+
+    def _drop_connection(self, writer: asyncio.StreamWriter, reason: str) -> None:
+        """Close a dead session; the push listener notices and reconnects."""
+        if self._listener_task is None or writer is not self._writer:
+            return
+        _LOGGER.warning(
+            "LifeSmart local connection to %s looks dead (%s); reconnecting",
+            self.host,
+            reason,
+        )
+        writer.close()
+
+    @staticmethod
+    def _enable_keepalive(writer: asyncio.StreamWriter) -> None:
+        """Let the OS detect a hub that vanished without closing the socket."""
+        sock = writer.get_extra_info("socket")
+        if sock is None:
+            return
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for option, value in (
+                ("TCP_KEEPIDLE", KEEPALIVE_IDLE),
+                ("TCP_KEEPINTVL", KEEPALIVE_INTERVAL),
+                ("TCP_KEEPCNT", KEEPALIVE_COUNT),
+            ):
+                if hasattr(socket, option):
+                    sock.setsockopt(
+                        socket.IPPROTO_TCP, getattr(socket, option), value
+                    )
+        except OSError as err:
+            _LOGGER.debug("Unable to enable TCP keepalive: %r", err)
 
     async def login_async(self) -> dict[str, Any]:
         """Connect and authenticate with the hub."""
@@ -888,6 +944,7 @@ class LocalLifeSmartClient:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(self.host, self.port), self.timeout
             )
+            self._enable_keepalive(self._writer)
         message = await self._request(
             build_login_packet(self.password),
             lambda msg: (
@@ -1082,10 +1139,47 @@ class LocalLifeSmartClient:
         if self._agent_node is None:
             raise ConnectionError("local hub is not authenticated")
         value_type = int(str(type), 0)
-        await self._send(
-            build_control_packet(self._agent_node, me, idx, val, value_type)
-        )
+        packet = build_control_packet(self._agent_node, me, idx, val, value_type)
+        rx_before, writer = self._rx_count, self._writer
+        await self._send(packet)
+        if self._listener_task is not None:
+            # Check in the background so the service call returns at once.
+            task = asyncio.create_task(
+                self._verify_command(packet, rx_before, writer),
+                name="LifeSmart local command check",
+            )
+            self._command_checks.add(task)
+            task.add_done_callback(self._command_checks.discard)
         return 0
+
+    async def _verify_command(
+        self, packet: bytes, rx_before: int, writer: asyncio.StreamWriter | None
+    ) -> None:
+        """Reconnect and resend once if the hub never answered a command."""
+        await asyncio.sleep(COMMAND_REPLY_TIMEOUT)
+        if self._rx_count != rx_before:
+            return  # The hub sent something back: the session is alive.
+        session = self._session
+        if writer is not None and writer is self._writer:
+            self._drop_connection(writer, "no reply to a command")
+        elif self._writer is not None and self._writer is not writer:
+            return  # Already reconnected since the command was sent.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + COMMAND_RESEND_WAIT
+        while self._session == session and loop.time() < deadline:
+            await asyncio.sleep(0.5)
+        if self._session == session or self._writer is None:
+            _LOGGER.warning(
+                "LifeSmart hub %s did not reconnect in time; command dropped",
+                self.host,
+            )
+            return
+        try:
+            await self._send(packet)
+        except ConnectionError as err:
+            _LOGGER.warning("Resending command to %s failed: %r", self.host, err)
+        else:
+            _LOGGER.info("Command resent to %s after reconnect", self.host)
 
     async def send_ir_code_async(self, agt: str, me: str, keys: Any) -> int:
         """Send one or more raw/Pronto IR codes through a local SPOT endpoint."""
@@ -1210,6 +1304,7 @@ class LocalLifeSmartClient:
                 self._reader = self._writer = None
                 self._frames = FrameBuffer()
             else:
+                self._session += 1
                 _LOGGER.info("LifeSmart local connection to %s restored", self.host)
                 on_connection(True, None)
 
@@ -1265,6 +1360,9 @@ class LocalLifeSmartClient:
 
     async def async_close(self) -> None:
         """Stop listening and close the TCP stream."""
+        for task in list(self._command_checks):
+            task.cancel()
+        self._command_checks.clear()
         if self._listener_task is not None:
             self._listener_task.cancel()
             with suppress(asyncio.CancelledError):
