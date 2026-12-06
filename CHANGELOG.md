@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.5
+
+- Local: detect a dead hub connection. After a hub reboot or Wi-Fi drop the TCP session could stay half-open: commands went nowhere and no push arrived until the hub was reloaded. Now TCP keepalive is enabled, a command that gets no reply within 5 s closes the dead session, the listener reconnects, and the command is sent once more.
+- Local: a failed write closes the session so it reconnects instead of staying stuck.
+
 ## 1.2.4
 
 - Local: keep the logged-in hub's ID. Device discovery overwrote it with the agent of the last discovered endpoint, so with cascaded hubs the hub identity depended on endpoint order, scenes were labelled with the wrong hub and scene/IR commands were rejected.
