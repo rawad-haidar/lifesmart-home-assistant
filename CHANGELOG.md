@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.6
+
+- Local: a command that gets no reply no longer drops a healthy hub session. A command that changes nothing (for example opening a valve that is already open) gets no state push from the hub, which 1.2.5 took for a dead connection. Now, after 5 s of silence, the hub is sent a scene query, which it always answers; the session is only reconnected if that goes unanswered too.
+- Local: after a reconnect, only the latest unanswered command per device channel is resent, in the order the commands were sent. Before, turning a switch on and then off while the connection was dead could resend both, and "on" could land last.
+- Local: a dead session is aborted instead of closed, so the listener reconnects at once instead of waiting about a minute for TCP keepalive.
+- Add unit tests for the command check (`python -m pytest`).
+
 ## 1.2.5
 
 - Local: detect a dead hub connection. After a hub reboot or Wi-Fi drop the TCP session could stay half-open: commands went nowhere and no push arrived until the hub was reloaded. Now TCP keepalive is enabled, a command that gets no reply within 5 s closes the dead session, the listener reconnects, and the command is sent once more.
