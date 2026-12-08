@@ -726,6 +726,14 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):  # 
                         f"{LIFESMART_SIGNAL_UPDATE_ENTITY}_{climate_entity_id}",
                         data,
                     )
+                    if sub_device_key == "P4":
+                        # Thermostat panels also have a P4 temperature
+                        # sensor; without this it kept its startup value.
+                        dispatcher_send(
+                            hass,
+                            f"{LIFESMART_SIGNAL_UPDATE_ENTITY}_{entity_id}",
+                            data,
+                        )
                     return
                 if sub_device_key == "P4":
                     dispatcher_send(
