@@ -45,13 +45,18 @@ DEFAULT_TIMEOUT = 5.0
 RECONNECT_DELAY = 10.0
 # Seconds a hub may be disconnected before its entities show unavailable.
 UNAVAILABLE_GRACE = 60
-# A hub answers a control command with a state push almost at once. If
-# nothing at all arrives this long after a command, the TCP session is
-# treated as dead (half-open after a hub reboot or Wi-Fi drop), reconnected,
-# and the command is sent once more.
+# A hub usually answers a control command with a state push almost at once,
+# but a command that changes nothing (a valve that is already open) gets no
+# push. So if nothing arrives this long after a command, the hub is sent a
+# probe it always answers (a scene query). Only if the probe also goes
+# unanswered for this long is the TCP session treated as dead (half-open
+# after a hub reboot or Wi-Fi drop), reconnected, and the command sent once
+# more.
 COMMAND_REPLY_TIMEOUT = 5.0
-# How long a command waits for the reconnect before it is dropped.
+# How long an unanswered command waits for the reconnect before it is dropped.
 COMMAND_RESEND_WAIT = 30.0
+# How often the command watchdog checks whether a reconnect has finished.
+COMMAND_POLL_INTERVAL = 0.5
 # TCP keepalive: probe a silent socket after 30 s, every 10 s, 3 times,
 # so a dead hub connection is noticed within about a minute.
 KEEPALIVE_IDLE = 30
@@ -824,6 +829,17 @@ def build_scene_run_packet(agent_node: str, scene_id: str) -> bytes:
     )
 
 
+@dataclass(slots=True)
+class _PendingCommand:
+    """A control command the hub has not yet shown it received."""
+
+    packet: bytes
+    # The socket the command went out on, and the frame count before it.
+    writer: asyncio.StreamWriter
+    rx_before: int
+    resent: bool = False
+
+
 class LocalLifeSmartClient:
     """Persistent client for one LifeSmart hub on the local network."""
 
@@ -849,11 +865,19 @@ class LocalLifeSmartClient:
         self._write_lock = asyncio.Lock()
         # Only one coroutine may wait on the TCP reader at a time.
         self._request_lock = asyncio.Lock()
-        # Frames received so far, and completed (re)connections. Used to tell
-        # whether the hub answered a command and when a reconnect finished.
+        # Frames received so far. A frame on the socket a command went out on,
+        # after the command, shows the session was alive when it was sent.
         self._rx_count = 0
-        self._session = 0
-        self._command_checks: set[asyncio.Task] = set()
+        # The writer of the last fully set up session (logged in and devices
+        # read). While a reconnect is still logging in, it differs from
+        # self._writer.
+        self._session_writer: asyncio.StreamWriter | None = None
+        # Unconfirmed control commands keyed by (device, channel). Only the
+        # latest command per channel is kept, and the dict keeps the order
+        # they were sent in, so a resend can never replay an older state
+        # after a newer one.
+        self._pending_commands: dict[tuple[str, str], _PendingCommand] = {}
+        self._command_watchdog: asyncio.Task | None = None
 
     @property
     def hub_id(self) -> str:
@@ -916,7 +940,13 @@ class LocalLifeSmartClient:
             self.host,
             reason,
         )
-        writer.close()
+        # Until the listener has logged in again, there is no session to
+        # resend lost commands on.
+        self._session_writer = None
+        # abort(), not close(): close() waits for the write buffer to drain,
+        # which never happens on a dead socket, so the listener would stay
+        # blocked in read() until TCP keepalive gave up.
+        writer.transport.abort()
 
     @staticmethod
     def _enable_keepalive(writer: asyncio.StreamWriter) -> None:
@@ -1142,44 +1172,95 @@ class LocalLifeSmartClient:
         packet = build_control_packet(self._agent_node, me, idx, val, value_type)
         rx_before, writer = self._rx_count, self._writer
         await self._send(packet)
-        if self._listener_task is not None:
-            # Check in the background so the service call returns at once.
-            task = asyncio.create_task(
-                self._verify_command(packet, rx_before, writer),
-                name="LifeSmart local command check",
-            )
-            self._command_checks.add(task)
-            task.add_done_callback(self._command_checks.discard)
+        if self._listener_task is not None and writer is not None:
+            # Watch in the background so the service call returns at once.
+            key = (str(me), str(idx))
+            # Move a repeated channel to the end: it is now the newest command.
+            self._pending_commands.pop(key, None)
+            self._pending_commands[key] = _PendingCommand(packet, writer, rx_before)
+            if self._command_watchdog is None or self._command_watchdog.done():
+                self._command_watchdog = asyncio.create_task(
+                    self._watch_commands(), name="LifeSmart local command check"
+                )
         return 0
 
-    async def _verify_command(
-        self, packet: bytes, rx_before: int, writer: asyncio.StreamWriter | None
-    ) -> None:
-        """Reconnect and resend once if the hub never answered a command."""
-        await asyncio.sleep(COMMAND_REPLY_TIMEOUT)
-        if self._rx_count != rx_before:
-            return  # The hub sent something back: the session is alive.
-        session = self._session
-        if writer is not None and writer is self._writer:
-            self._drop_connection(writer, "no reply to a command")
-        elif self._writer is not None and self._writer is not writer:
-            return  # Already reconnected since the command was sent.
+    def _ready_writer(self) -> asyncio.StreamWriter | None:
+        """Return the writer of a fully set up session, or None mid-reconnect."""
+        writer = self._writer
+        return writer if writer is not None and writer is self._session_writer else None
+
+    def _confirm_commands(self) -> None:
+        """Forget commands followed by a frame on the socket they went out on."""
+        for key, command in list(self._pending_commands.items()):
+            if command.writer is self._writer and self._rx_count > command.rx_before:
+                del self._pending_commands[key]
+
+    def _probe_packet(self) -> bytes:
+        """A read-only request the hub always answers."""
+        return build_scene_query_packet(cast(str, self._agent_node))
+
+    async def _watch_commands(self) -> None:
+        """Make sure unanswered commands reach the hub; reconnect if it is gone."""
+        while self._pending_commands:
+            await asyncio.sleep(COMMAND_REPLY_TIMEOUT)
+            self._confirm_commands()
+            writer = self._ready_writer()
+            if writer is not None and any(
+                command.writer is writer for command in self._pending_commands.values()
+            ):
+                # Silence alone does not prove the session is dead: a command
+                # that changes nothing gets no state push. Ask the hub for
+                # something it always answers. The listener reads the reply.
+                rx_before_probe = self._rx_count
+                with suppress(ConnectionError):
+                    await self._send(self._probe_packet())
+                await asyncio.sleep(COMMAND_REPLY_TIMEOUT)
+                self._confirm_commands()
+                if writer is self._writer and self._rx_count == rx_before_probe:
+                    self._drop_connection(writer, "no reply to a command or a probe")
+            ready = self._ready_writer()
+            if any(
+                command.writer is not ready
+                for command in self._pending_commands.values()
+            ):
+                await self._resend_lost_commands()
+
+    async def _resend_lost_commands(self) -> None:
+        """After a reconnect, send once more the commands the old session lost."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + COMMAND_RESEND_WAIT
-        while self._session == session and loop.time() < deadline:
-            await asyncio.sleep(0.5)
-        if self._session == session or self._writer is None:
-            _LOGGER.warning(
-                "LifeSmart hub %s did not reconnect in time; command dropped",
-                self.host,
-            )
-            return
-        try:
-            await self._send(packet)
-        except ConnectionError as err:
-            _LOGGER.warning("Resending command to %s failed: %r", self.host, err)
-        else:
-            _LOGGER.info("Command resent to %s after reconnect", self.host)
+        while (writer := self._ready_writer()) is None:
+            if loop.time() >= deadline:
+                lost = list(self._pending_commands)
+                for key in lost:
+                    del self._pending_commands[key]
+                _LOGGER.warning(
+                    "LifeSmart hub %s did not reconnect in time; %d command(s) dropped",
+                    self.host,
+                    len(lost),
+                )
+                return
+            await asyncio.sleep(COMMAND_POLL_INTERVAL)
+        # A command written while the new session was still logging in went
+        # out on the new socket: it is not lost, and the next round checks it.
+        for key, command in list(self._pending_commands.items()):
+            if command.writer is writer:
+                continue
+            if command.resent:
+                del self._pending_commands[key]
+                _LOGGER.warning(
+                    "LifeSmart hub %s did not answer a resent command; dropped",
+                    self.host,
+                )
+                continue
+            command.resent = True
+            command.writer, command.rx_before = writer, self._rx_count
+            try:
+                await self._send(command.packet)
+            except ConnectionError as err:
+                _LOGGER.warning("Resending command to %s failed: %r", self.host, err)
+            else:
+                _LOGGER.info("Command resent to %s after reconnect", self.host)
 
     async def send_ir_code_async(self, agt: str, me: str, keys: Any) -> int:
         """Send one or more raw/Pronto IR codes through a local SPOT endpoint."""
@@ -1219,6 +1300,7 @@ class LocalLifeSmartClient:
     ) -> None:
         """Start processing local push messages."""
         if self._listener_task is None:
+            self._session_writer = self._writer
             self._listener_task = asyncio.create_task(
                 self._listen(on_event, on_connection),
                 name="LifeSmart local push listener",
@@ -1267,6 +1349,7 @@ class LocalLifeSmartClient:
         reason: str,
     ) -> None:
         """Reset the stream and retry until the hub accepts us again."""
+        self._session_writer = None
         if self._writer is not None:
             self._writer.close()
         self._reader = self._writer = None
@@ -1304,7 +1387,7 @@ class LocalLifeSmartClient:
                 self._reader = self._writer = None
                 self._frames = FrameBuffer()
             else:
-                self._session += 1
+                self._session_writer = self._writer
                 _LOGGER.info("LifeSmart local connection to %s restored", self.host)
                 on_connection(True, None)
 
@@ -1360,9 +1443,12 @@ class LocalLifeSmartClient:
 
     async def async_close(self) -> None:
         """Stop listening and close the TCP stream."""
-        for task in list(self._command_checks):
-            task.cancel()
-        self._command_checks.clear()
+        if self._command_watchdog is not None:
+            self._command_watchdog.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._command_watchdog
+            self._command_watchdog = None
+        self._pending_commands.clear()
         if self._listener_task is not None:
             self._listener_task.cancel()
             with suppress(asyncio.CancelledError):
