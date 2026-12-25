@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.7
+
+- Remove old registry entries that stay unavailable because the integration no longer creates them: the SL_P controller status inputs P5-P7, and the switch entries of wall switches that are now lights. A switch is removed only when its light is registered. Automations or dashboards that still use such a `switch.` entity must be changed to the `light.` entity.
+
 ## 1.2.6
 
 - Local: a command that gets no reply no longer drops a healthy hub session. A command that changes nothing (for example opening a valve that is already open) gets no state push from the hub, which 1.2.5 took for a dead connection. Now, after 5 s of silence, the hub is sent a scene query, which it always answers; the session is only reconnected if that goes unanswered too.
