@@ -107,6 +107,7 @@ from .lifesmart_client_local import (
     LocalLifeSmartClient,
 )
 from .runtime_data import LifeSmartAvailabilityMixin, LifeSmartRuntimeData
+from .stale_entities import remove_stale_entities
 
 sys.setrecursionlimit(100000)
 
@@ -1079,6 +1080,13 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):  # 
 
     await hass.config_entries.async_forward_entry_setups(
         config_entry, _platforms_for_client(lifesmart_client)
+    )
+    # After the platforms, so the replacement lights are registered.
+    remove_stale_entities(
+        entity_registry.async_get(hass),
+        config_entry.entry_id,
+        devices,
+        generate_entity_id,
     )
     return True
 
